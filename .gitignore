@@ -1,9 +1,14 @@
+.claude/
+.codex/
+.codex*
 .venv/
 __pycache__/
 *.pyc
 logs/
 .uv-cache/
 config.yaml
+jobs/file_lists/
+jobs/tfcyto_file_list.txt
 
 # true config
 config.yaml

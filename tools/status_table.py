@@ -70,8 +70,13 @@ def pick_root_dir(root_dir: Path, suffix: str) -> Optional[Path]:
     exact = root_dir / f"{root_dir.name}{suffix}"
     if exact.is_dir():
         return exact
+    bare = root_dir / suffix.lstrip("_")
+    if bare.is_dir():
+        return bare
     for p in sorted(root_dir.iterdir()):
         if p.is_dir() and p.name.endswith(suffix):
+            return p
+        if p.is_dir() and p.name == suffix.lstrip("_"):
             return p
     return None
 
@@ -109,13 +114,18 @@ def regions_from_exports(
     for base_dir in [exported_dir, rotated_dir]:
         if base_dir is None:
             continue
-        for p in base_dir.glob(f"{subject_folder}_Region *_channels.tiff"):
-            m = REGION_RE.search(p.name)
-            if not m:
-                continue
-            num = int(m.group(2))
-            label = f"Region {num:03d}"
-            region_map.setdefault(label, p)
+        patterns = [
+            f"{subject_folder}_Region *_channels.tiff",
+            f"*/{subject_folder}_Region *_channels.tiff",
+        ]
+        for pattern in patterns:
+            for p in base_dir.glob(pattern):
+                m = REGION_RE.search(p.name)
+                if not m:
+                    continue
+                num = int(m.group(2))
+                label = f"Region {num:03d}"
+                region_map.setdefault(label, p)
     return region_map
 
 

@@ -7,6 +7,12 @@ TissueFAXS exports OME-TIFF regions, but the exported regions are often rotated 
 2) rotate multi‑channel tiles, and 
 3) create overview composites and montages for quick visual QC.
 
+There is also a validated direct `.tfcyto` route:
+
+1) read `.tfcyto` directly in Fiji/Bio-Formats
+2) export full-resolution rotated multi-page TIFFs
+3) create downstream QC/analysis products from those TIFFs
+
 ## Pipeline overview
 - `00-validator.py`: Validate per-region TIFF exports for consistent shapes and physical pixel size.
 - `01-rotate_all_regions.py`: Rotate multi‑channel `*_channels.tiff` tiles by 180° and write pyramidal TIFFs.
@@ -19,10 +25,10 @@ TissueFAXS exports OME-TIFF regions, but the exported regions are often rotated 
 - `tools/`: one-off inspection helpers (including status reporting).
 
 ## Setup
-- Create the venv in repo root (required):
-  - `uv venv --python 3.11.6 .venv`
-- Install dependencies:
-  - `uv pip install -r requirements.txt`
+- Sync the repo environment:
+  - `uv sync`
+
+All Python examples below assume `uv run python ...`.
 
 ## Inputs, outputs, assumptions
 ### Inputs
@@ -39,23 +45,74 @@ TissueFAXS exports OME-TIFF regions, but the exported regions are often rotated 
 
 ## Typical workflow
 1) Validate exports:
-   - `.venv/bin/python 00-validator.py /path/to/exports`
+   - `uv run python 00-validator.py /path/to/exports`
 2) Rotate tiles:
-   - `.venv/bin/python 01-rotate_all_regions.py --input_dir /path/to/exports --output_dir /path/to/rotated`
+   - `uv run python 01-rotate_all_regions.py --input_dir /path/to/exports --output_dir /path/to/rotated`
 3) Create overviews:
-   - `.venv/bin/python 02-make_overviews.py /path/to/rotated --config config.yaml`
+   - `uv run python 02-make_overviews.py /path/to/rotated --config config.yaml`
+
+## `.tfcyto` workflow
+The validated path is:
+
+1) export `.tfcyto` series 0 through Fiji/Bio-Formats using `tools/export_tfcyto.ijm`
+2) write full-resolution rotated `*_channels.tiff`
+3) skip `01-rotate_all_regions.py` because rotation already happened in Fiji
+4) run `02-make_overviews.py` or other downstream analysis on the exported TIFFs
+
+Key commands:
+
+```bash
+# build pending export list
+bash tools/build_file_list.sh \
+  --histology-root /path/to/histology \
+  > jobs/tfcyto_file_list.txt
+
+# target a specific histology tree explicitly
+bash tools/build_file_list.sh \
+  --histology-root /lab/solexa_hrvatin/mandina/agrp_telc/histology \
+  --output-dir /lab/solexa_hrvatin/mandina/agrp_telc/histology/exported_tif \
+  > jobs/tfcyto_file_list.txt
+
+# write exports into per-subject folders under the target dir
+bash tools/build_file_list.sh \
+  --histology-root /lab/solexa_hrvatin/mandina/agrp_telc/histology \
+  --output-dir /lab/solexa_hrvatin/mandina/agrp_telc/histology/exported_tif \
+  --layout by-subject \
+  > jobs/tfcyto_file_list.txt
+
+# single-file smoke test
+TFCYTO="/path/to/Region 001.tfcyto"
+bash tools/test_fiji_export_then_lzw_inplace.sh "$TFCYTO"
+
+# production export
+N=$(wc -l < jobs/tfcyto_file_list.txt)
+sbatch --array="1-${N}%8" jobs/export_tfcyto.sbatch jobs/tfcyto_file_list.txt
+
+# or let the wrapper compute counts and submit safely
+bash tools/submit_tfcyto_export.sh jobs/tfcyto_file_list.txt
+```
+
+Notes:
+- default batch export is uncompressed full-resolution TIFF
+- optional post-process LZW compression exists via `COMPRESS_LZW=1`, but it is off by default
+- only region-level `.tfcyto` files should be exported; project-level `.tfcyto` containers should be skipped
+- the batch wrapper checks common Fiji install locations and also honors `FIJI_DIR` if needed
+- `tools/build_file_list.sh` now requires an explicit `--histology-root` argument or `HISTOLOGY_ROOT` env var
+- `tools/build_file_list.sh` is where output paths are decided; the Fiji macro itself just follows the `input|output` manifest
+- `--layout by-subject` creates paths like `exported_tif/MLA316/sub-MLA316_task-slide01_desc-expression_Region 001_channels.tiff`
+- remote submit over SSH is just `ssh <host> 'cd /path/to/repo && bash tools/submit_tfcyto_export.sh /abs/path/to/file_list.txt'`
 
 ## Run locally
 - Validate:
-  - `.venv/bin/python 00-validator.py /path/to/input_dir`
+  - `uv run python 00-validator.py /path/to/input_dir`
 - Rotate:
-  - `.venv/bin/python 01-rotate_all_regions.py --input_dir /path/to/input_dir --output_dir /path/to/out`
+  - `uv run python 01-rotate_all_regions.py --input_dir /path/to/input_dir --output_dir /path/to/out`
 - Make overviews:
-  - `.venv/bin/python 02-make_overviews.py /path/to/rotated --out-jpegs /path/to/JPEGs --out-montages /path/to/montages --split-view --label basename`
+  - `uv run python 02-make_overviews.py /path/to/rotated --out-jpegs /path/to/JPEGs --out-montages /path/to/montages --split-view --label basename`
 - Status report (single day folder):
-  - `.venv/bin/python tools/status_table.py /path/to/yyyymmdd`
+  - `uv run python tools/status_table.py /path/to/yyyymmdd`
 - Status report (parent folder containing yyyymmdd):
-  - `.venv/bin/python tools/status_table.py /path/to/parent --scan-root`
+  - `uv run python tools/status_table.py /path/to/parent --scan-root`
   - Outputs are written as `tissuefaxs_status.html` and `tissuefaxs_status.csv` in the target directory.
 
 ### Config file for 02 (recommended)
@@ -65,7 +122,7 @@ You can use a YAML config to keep defaults in one place. CLI flags always overri
    - `cp config_template.yaml config.yaml`
 2) Edit `config.yaml` as needed.
 3) Run:
-   - `.venv/bin/python 02-make_overviews.py /path/to/rotated --config config.yaml`
+   - `uv run python 02-make_overviews.py /path/to/rotated --config config.yaml`
 
 Example for DAPI+signal (blue + red, no green):
 ```yaml
@@ -78,7 +135,7 @@ label: basename
 
 ### Debug single tile (02)
 - Use `--only` with a filename glob:
-  - `.venv/bin/python 02-make_overviews.py /path/to/rotated --only "*Region 001*" --out-jpegs /path/to/JPEGs --out-montages /path/to/montages`
+  - `uv run python 02-make_overviews.py /path/to/rotated --only "*Region 001*" --out-jpegs /path/to/JPEGs --out-montages /path/to/montages`
 
 ## Run with SLURM (sbatch)
 Batch jobs are in `jobs/`. They forward all arguments after `--` to the Python script.
@@ -93,9 +150,8 @@ Examples:
 - Make overviews (with config):
   - `sbatch jobs/02-make_overviews.sbatch /path/to/rotated --config config.yaml`
 
-### Venv location for batch jobs
-The batch wrappers look for `.venv/` in the submit directory. If your venv is elsewhere, pass `VENV_PATH`:
-- `VENV_PATH=/path/to/.venv sbatch jobs/00-validator.sbatch -- /path/to/input_dir`
+### uv environment for batch jobs
+The `.tfcyto` export batch wrapper uses `uv run python` for optional post-processing. The legacy Python SLURM jobs still assume a synced repo environment in the submit directory.
 
 ## Key options for 02
 - `--config <path>`: load YAML config; CLI flags override config values.
@@ -130,3 +186,17 @@ Key options:
 ## Known limitations
 - The subject ID regex is strict. If your filenames differ, update `SUBJECT_RE` in `02-make_overviews.py`.
 - Label `basename` can be long; use `--label region` if you prefer shorter labels.
+- This repo currently stops at export, validation, and QC views. Subject-level interpretation such as `hit / unilateral / bilateral / miss / undetectable` is downstream analysis and should be specified explicitly rather than inferred from default montage output.
+
+## What belongs here vs downstream
+Belongs in this repo:
+- `.tfcyto` to TIFF export
+- validation of exported TIFF structure
+- standard QC composites, split views, and montages
+- light helper scripts for inspecting TIFF sizes/shapes/channels
+
+Downstream and still to be specified:
+- experiment-specific expression scoring (`hit`, `unilateral`, `bilateral`, `miss`, `undetectable`)
+- subject-level brightness/contrast tuning rules for difficult TeLC cases
+- representative example selection, crops, and final figure-ready panels
+- whether multipage TIFFs remain the long-term storage format or whether a derived lighter-weight review format is introduced
